@@ -1,0 +1,106 @@
+name: VulnFox scan
+description: Check lockfiles, SBOMs and container images against OSV, CISA KEV and EPSS with VulnFox, and fail the build on what matters.
+author: VulnFox
+branding:
+  icon: shield
+  color: orange
+
+inputs:
+  api-key:
+    description: VulnFox API key (vf_…). Create it at https://vulnfox.ai/app/ and store it as a secret.
+    required: true
+  files:
+    description: Lockfiles or SBOMs to scan, separated by spaces or new lines (package-lock.json, go.mod, requirements.txt, poetry.lock, Cargo.lock, Gemfile.lock, composer.lock, CycloneDX, SPDX).
+    required: false
+    default: ""
+  image:
+    description: Container images to scan, separated by spaces or new lines (nginx:1.27, registry:ghcr.io/org/app:tag, docker-archive:app.tar).
+    required: false
+    default: ""
+  platform:
+    description: Image platform, e.g. linux/arm64.
+    required: false
+    default: ""
+  fail-on:
+    description: Fail when an affected finding reaches this level - none, kev, critical, high, medium, low or any. Malicious packages always fail.
+    required: false
+    default: high
+  ignore-unfixed:
+    description: Hide findings that have no fixed version yet.
+    required: false
+    default: "false"
+  sarif:
+    description: Write a SARIF file for GitHub code scanning (see the sarif-file output).
+    required: false
+    default: "false"
+  summary:
+    description: Add a findings table to the job summary.
+    required: false
+    default: "true"
+  lang:
+    description: Language of the summary - en or es.
+    required: false
+    default: en
+  version:
+    description: VulnFox CLI version to use.
+    required: false
+    default: 0.3.0
+  api-url:
+    description: API base URL (only to test against another environment).
+    required: false
+    default: ""
+  token:
+    description: Token to download the CLI release from GitHub.
+    required: false
+    default: ${{ github.token }}
+
+outputs:
+  total:
+    description: Number of findings.
+    value: ${{ steps.scan.outputs.total }}
+  critical:
+    description: Critical findings.
+    value: ${{ steps.scan.outputs.critical }}
+  high:
+    description: High findings.
+    value: ${{ steps.scan.outputs.high }}
+  kev:
+    description: Findings in CISA KEV (exploited in the wild).
+    value: ${{ steps.scan.outputs.kev }}
+  malicious:
+    description: Known malicious packages.
+    value: ${{ steps.scan.outputs.malicious }}
+  sarif-file:
+    description: Path of the SARIF file (when sarif is true).
+    value: ${{ steps.scan.outputs.sarif-file }}
+  json-file:
+    description: Path of the full JSON result.
+    value: ${{ steps.scan.outputs.json-file }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install the VulnFox CLI
+      id: install
+      shell: bash
+      env:
+        VF_VERSION: ${{ inputs.version }}
+        GH_TOKEN: ${{ inputs.token }}
+      run: '"$GITHUB_ACTION_PATH/scripts/install.sh"'
+
+    - name: Scan
+      id: scan
+      shell: bash
+      env:
+        VF_BIN: ${{ steps.install.outputs.bin }}
+        VULNFOX_KEY: ${{ inputs.api-key }}
+        VF_API: ${{ inputs.api-url }}
+        VF_FILES: ${{ inputs.files }}
+        VF_IMAGES: ${{ inputs.image }}
+        VF_PLATFORM: ${{ inputs.platform }}
+        VF_FAIL_ON: ${{ inputs.fail-on }}
+        VF_IGNORE_UNFIXED: ${{ inputs.ignore-unfixed }}
+        VF_SARIF: ${{ inputs.sarif }}
+        VF_SUMMARY: ${{ inputs.summary }}
+        VF_LANG: ${{ inputs.lang }}
+      run: '"$GITHUB_ACTION_PATH/scripts/scan.sh"'
