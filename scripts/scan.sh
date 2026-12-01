@@ -40,7 +40,8 @@ if [[ -s "$json" ]] && jq -e . "$json" >/dev/null 2>&1; then
     | .file as $f | .result.findings[]?
     | [(.sev // "?"), (if .kev then "KEV" else "-" end), .id, "\(.ecosystem)/\(.name)@\(.version)",
        ("fixed: " + (.fixed // "-")), $f]
-    | map(tostring | gsub("[\\u0000-\\u001f\\u007f]"; " ")) | join("  ")' "$json"
+    | map(tostring | explode | map(if . < 32 or . == 127 then 32 else . end) | implode)
+    | join("  ")' "$json"
   for k in total critical high kev malicious; do
     n="$(jq --arg k "$k" '[if type == "array" then .[].result else . end | .counts[$k] // 0] | add // 0' "$json")"
     echo "$k=$n" >>"$GITHUB_OUTPUT"
