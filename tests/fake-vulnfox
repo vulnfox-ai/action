@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# Stand-in for the VulnFox CLI in the contract tests (no network, no key). FAKE_MODE picks the
+# answer; the texts copy what the real CLI prints (cmd/vulnfox/main.go: "vulnfox: <error>").
+set -u
+[[ "${1:-}" == scan ]] || { echo "vulnfox: unexpected command ${1:-}" >&2; exit 2; }
+# Like the real CLI: the summary file and the JSON only when the scan got a result.
+summary=""
+while [[ $# -gt 0 ]]; do
+  [[ "$1" == --summary-out ]] && summary="$2"
+  shift
+done
+result() { # total critical high
+  printf '{"counts":{"total":%d,"critical":%d,"high":%d,"kev":0,"malicious":0},"findings":[' "$1" "$2" "$3"
+  if [[ "$1" -gt 0 ]]; then
+    printf '{"sev":"critical","kev":false,"id":"GHSA-test-0001","ecosystem":"npm","name":"left-pad","version":"1.0.0","fixed":"1.0.1"}'
+  fi
+  printf ']}\n'
+}
+case "${FAKE_MODE:?}" in
+  ok) result 0 0 0 ;;
+  findings) result 1 1 0; exit 1 ;;
+  quota-scan) # CLI after #9: daily scan quota of the account (429 scope=scan)
+    [[ -n "$summary" ]] && printf '### VulnFox\n\ndaily scan quota of the account reached\n\n' >>"$summary"
+    echo "vulnfox: package-lock.json: HTTP 429: rate_limited: daily scan quota of the account reached: 50 per day, shared by all its keys (CLI, Action, MCP and web). Resets at 2026-12-23 00:00 UTC (in 3 h 05 min)." >&2
+    exit 2 ;;
+  quota-minute) # CLI after #9, requests per minute (429 scope=minute), Spanish
+    echo "vulnfox: package-lock.json: HTTP 429: rate_limited: límite de pedidos alcanzado (60 por minuto). Reintenta en 45 s." >&2
+    exit 2 ;;
+  quota-old) # CLI 0.3.0 / 0.4.0 (the action default today)
+    echo "vulnfox: package-lock.json: HTTP 429: rate_limited: rate limited, retry in 45 s" >&2
+    exit 2 ;;
+  quota-100%) # a percent sign must not break the annotation
+    echo "vulnfox: package-lock.json: HTTP 429: rate_limited: 100% of the quota used" >&2
+    exit 2 ;;
+  server-error)
+    echo "vulnfox: package-lock.json: HTTP 500: internal" >&2
+    exit 2 ;;
+  bad-key)
+    echo "vulnfox: package-lock.json: HTTP 401: unauthorized: invalid API key" >&2
+    exit 2 ;;
+  network)
+    echo 'vulnfox: package-lock.json: Post "https://api.example.test/scan": dial tcp: i/o timeout' >&2
+    exit 2 ;;
+  file-named-429) # "HTTP 429" in a file name is not a quota
+    echo "vulnfox: HTTP 429.lock: open HTTP 429.lock: no such file or directory" >&2
+    exit 2 ;;
+  quota-then-other) # an earlier 429 line, but the error that stopped the CLI is another one
+    echo "vulnfox: warning: HTTP 429: rate_limited: rate limited, retry in 1 s" >&2
+    echo "vulnfox: package-lock.json: HTTP 500: internal" >&2
+    exit 2 ;;
+  quota-exit1) # a 429 text with exit 1 is not a quota stop (and has no result: must fail)
+    echo "vulnfox: package-lock.json: HTTP 429: rate_limited: rate limited, retry in 45 s" >&2
+    exit 1 ;;
+  ok-no-json) exit 0 ;;
+  ok-bad-json) echo 'not json'; exit 0 ;;
+  findings-no-json) exit 1 ;;
+  crash) echo "panic: runtime error" >&2; exit 3 ;;
+  *) echo "fake-vulnfox: unknown FAKE_MODE" >&2; exit 99 ;;
+esac

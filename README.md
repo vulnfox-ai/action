@@ -90,14 +90,59 @@ permissions:
 
 ## Outputs
 
-`total`, `critical`, `high`, `kev`, `malicious`, `sarif-file` and `json-file` (the full result).
+`total`, `critical`, `high`, `kev`, `malicious`, `sarif-file`, `json-file` (the full result) and
+`quota-reached` (`true` when an API quota stopped the scan).
+
+## Exit codes and quotas
+
+| CLI exit | Step | Annotation |
+|---|---|---|
+| `0` | passes | none |
+| `1` | fails | findings at or above `fail-on` |
+| `2` with an HTTP 429 | fails, `quota-reached=true` | "VulnFox quota reached" with the CLI's own message |
+| `2` (any other error) | fails, `quota-reached=false` | "vulnfox scan failed (exit 2)" |
+
+The step never passes without a result: exit `0` or `1` without a valid JSON result fails too.
+Counts are only set when there is a result, so a stopped scan never reports `total=0`.
+
+A spent quota is told apart from other errors by the CLI's error line (`HTTP 429`), not by the
+exit code: key, network and file errors also exit `2`. The message is shown as the CLI wrote it.
+The CLI never retries on its own, and neither does the action.
+
+- **Which quota.** Each key has 60 requests per minute and 5,000 per day during the beta. If
+  VulnFox turns on account-wide quotas, these limits are shared by all keys of the account (CLI,
+  Action, MCP and web) instead of counted per key, and a daily cap on scans per account may
+  apply as well. Neither is on by default: check your plan before you rely on it.
+- **How clear the message is.** CLI 0.3.0 and 0.4.0 (`version` default today) say
+  `HTTP 429: rate_limited: rate limited, retry in N s`. The next CLI release says which quota ran
+  out, its size, when it resets and that the scan quota is shared, and also leaves that reason in
+  the job summary. Once that release is published, the `version` default moves to it (or set
+  `version` yourself). `quota-reached` works with both.
+
+```yaml
+      - uses: vulnfox-ai/action@v1
+        id: vulnfox
+        continue-on-error: true
+        with:
+          api-key: ${{ secrets.VULNFOX_KEY }}
+          files: package-lock.json
+      # Do not block the merge when only the quota ran out; any other failure still fails.
+      - if: steps.vulnfox.outcome == 'failure' && steps.vulnfox.outputs.quota-reached != 'true'
+        run: exit 1
+```
 
 ## How it works
 
 The action downloads the [VulnFox CLI](https://github.com/vulnfox-ai/cli) release for the
 runner, checks its SHA-256 against the release's `checksums.txt` and runs `vulnfox scan`. Inputs
 reach the scripts as environment variables, never interpolated into them. Each run counts as API
-requests against your key's quota (60 per minute and 5,000 per day during the beta).
+requests against your quota (see [Exit codes and quotas](#exit-codes-and-quotas)).
+
+## Tests
+
+`tests/contract.sh` runs `scripts/scan.sh` against a simulated CLI (`tests/fake-vulnfox`): success,
+findings, spent quotas (old and new CLI wording), generic errors and results missing. No network
+and no API key. CI runs it on Linux and macOS.
 
 ## License
 
