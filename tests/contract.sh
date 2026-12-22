@@ -110,6 +110,22 @@ check "3 targets: kev summed" has "$outputs" "kev=1"
 check "3 targets: high summed" has "$outputs" "high=1"
 check "3 targets: findings with their file" has "$out" "fixed: 1.0.1  go.mod"
 
+# A real-looking mix (kev, malicious, unfixed, a finding with no severity), counted like the CLI.
+run real-mix VF_FILES="package-lock.json go.mod" VF_IMAGES="nginx:1.27"
+check "real mix: exit 1" is "$code" 1
+check "real mix: total" has "$outputs" "total=6"
+check "real mix: critical" has "$outputs" "critical=2"
+check "real mix: high (target + image)" has "$outputs" "high=2"
+check "real mix: kev (target + image)" has "$outputs" "kev=2"
+check "real mix: malicious" has "$outputs" "malicious=1"
+check "real mix: complete=true" has "$outputs" "complete=true"
+check "real mix: finding with no severity shown" has "$out" "GHSA-test-0014"
+
+run real-mix
+check "real mix, one target: exit 1" is "$code" 1
+check "real mix, one target: critical=2" has "$outputs" "critical=2"
+check "real mix, one target: total=5" has "$outputs" "total=5"
+
 # --- quota (2 + HTTP 429) -----------------------------------------------------------------
 msg_scan="vulnfox: package-lock.json: HTTP 429: rate_limited: daily scan quota of the account reached: 50 per day, shared by all its keys (CLI, Action, MCP and web). Resets at 2026-12-23 00:00 UTC (in 3 h 05 min)."
 run quota-scan
@@ -180,6 +196,14 @@ run ok-float; invalid "exit 0, fractional count" "not a scan result"
 run ok-string-count; invalid "exit 0, count as text" "not a scan result"
 run ok-no-counts; invalid "exit 0, no counts" "not a scan result"
 run ok-mismatch; invalid "exit 0, total differs from findings" "not a scan result"
+run ok-no-findings; invalid "exit 0, findings key missing" "not a scan result"
+run ok-no-distros; invalid "exit 0, distros key missing" "not a scan result"
+run ok-no-components; invalid "exit 0, n_components missing" "not a scan result"
+run ok-zero-key; invalid "exit 0, a zero key the CLI never writes" "not a scan result"
+run findings-sev-uncounted; invalid "exit 1, critical finding not counted" "not a scan result"
+check "critical finding not counted: no critical=0" hasnt "$outputs" "critical=0"
+run findings-kev-uncounted; invalid "exit 1, KEV finding not counted" "not a scan result"
+run findings-wrong-sev; invalid "exit 1, finding counted under another severity" "not a scan result"
 run findings-no-json; invalid "exit 1, no output" "expected one JSON document, got 0"
 run findings-error-doc; invalid "exit 1, error document" "not a scan result"
 
@@ -189,6 +213,7 @@ run batch-short "${two[@]}"; invalid "batch: 1 result for 2 targets" "incomplete
 run batch-object "${two[@]}"; invalid "batch: one object for 2 targets" "expected one result per target (2)"
 run ok-empty-list "${two[@]}"; invalid "batch: [] for 2 targets" "incomplete batch: 0 results for 2 targets"
 run batch-renamed "${two[@]}"; invalid "batch: results for other targets" "results do not match the targets"
+run batch-bad-counts "${two[@]}"; invalid "batch: a target's critical finding not counted" "a target has no valid result"
 run batch-bad-entry "${two[@]}"; invalid "batch: one entry without a result" "a target has no valid result"
 
 # --- directory scans (newer CLIs) ---------------------------------------------------------
@@ -210,6 +235,25 @@ for mode in disc-skipped disc-truncated; do
   check "$mode: complete=false" has "$outputs" "complete=false"
   check "$mode: warning says not complete" has "$out" "::warning::VulnFox did not check every dependency file in full"
 done
+
+run disc-partial VF_FILES=@repo
+check "folder, partial file: exit 0" is "$code" 0
+check "folder, partial file: complete=false" has "$outputs" "complete=false"
+check "folder, partial file: warning" has "$out" "::warning::VulnFox did not check every dependency file in full"
+
+run disc-real VF_FILES=@repo
+check "folder, real mix: exit 1" is "$code" 1
+check "folder, real mix: total" has "$outputs" "total=6"
+check "folder, real mix: critical aggregated" has "$outputs" "critical=3"
+check "folder, real mix: kev" has "$outputs" "kev=1"
+check "folder, real mix: malicious" has "$outputs" "malicious=1"
+check "folder, real mix: complete=true (only no_deps skipped)" has "$outputs" "complete=true"
+
+run disc-partial-complete VF_FILES=@repo; invalid "folder, complete with a partial file" "marked complete with a partial file"
+run disc-skipped-complete VF_FILES=@repo; invalid "folder, complete with an unsupported file" "marked complete with files not scanned"
+run disc-no-partial-flag VF_FILES=@repo; invalid "folder, file without partial flag" "a scanned file has no valid result"
+run disc-agg-uncounted VF_FILES=@repo; invalid "folder, critical not in the aggregate" "counts do not match the findings"
+run disc-file-uncounted VF_FILES=@repo; invalid "folder, critical not in a file's counts" "a scanned file has no valid result"
 
 run disc-errors VF_FILES=@repo
 generic "folder with a failed file (exit 2 + full JSON)"
