@@ -1,0 +1,182 @@
+#!/usr/bin/env bash
+# Stand-in for the VulnFox CLI in the contract tests (no network, no key, synthetic data only).
+# FAKE_MODE picks the answer. The JSON shapes and error lines copy what the real CLI writes
+# (internal/cli/scan.go scanJSON, discover.go discoveryJSON, cmd/vulnfox/main.go "vulnfox: <error>"):
+# one target gives an object, several a list of {file, result}, a directory a discovery object;
+# a clean result has "findings": null and counts {"total": 0}.
+set -u
+[[ "${1:-}" == scan ]] || { echo "vulnfox: unexpected command ${1:-}" >&2; exit 2; }
+shift
+summary=""
+targets=()
+images=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --summary-out) summary="$2"; shift ;;
+    --image) images+=("$2"); shift ;;
+    --fail-on | --lang | --platform | --sarif-out) shift ;;
+    --) shift; targets+=("$@"); break ;;
+  esac
+  shift
+done
+targets+=(${images[@]+"${images[@]}"}) # the CLI scans files first, then images
+first="${targets[0]:-}"
+
+clean='{"n_components":12,"distros":null,"counts":{"total":0},"findings":null,"format":"npm-lock"}'
+dirty='{"n_components":12,"distros":null,"counts":{"total":1,"critical":1},"findings":[{"sev":"critical","kev":false,"id":"GHSA-test-0001","ecosystem":"npm","name":"left-pad","version":"1.0.0","fixed":"1.0.1"}],"format":"npm-lock"}'
+kev='{"n_components":3,"distros":["debian-12"],"counts":{"total":1,"high":1,"kev":1},"findings":[{"sev":"high","kev":true,"id":"CVE-2099-0002","ecosystem":"Debian","name":"libtest","version":"1.2","fixed":null}],"image":"img","image_distro":"debian-12"}'
+
+# all RESULT...: one result per target (object for one, list for several), like scanJSON.
+# Target i gets the i-th RESULT (the first one when there are fewer).
+all() {
+  local r=("$@") i out="[" sep=""
+  if [[ ${#targets[@]} -eq 1 ]]; then
+    echo "$1"
+    return
+  fi
+  for i in "${!targets[@]}"; do
+    out+="$sep{\"file\":$(jq -Rn --arg f "${targets[$i]}" '$f'),\"result\":${r[$i]:-$1}}"
+    sep=","
+  done
+  echo "$out]"
+}
+# disc COMPLETE TRUNCATED FILES SKIPPED ERRORS TOTAL [CRITICAL]: a directory scan, like discoveryJSON.
+disc() {
+  printf '{"roots":["%s"],"complete":%s,"truncated":%s,"counts":{"total":%s%s},"files":%s,"skipped":%s,"errors":%s}\n' \
+    "$first" "$1" "$2" "$6" "${7:+,\"critical\":$7}" "$3" "$4" "$5"
+}
+f_clean="[{\"file\":\"$first/package-lock.json\",\"format\":\"npm-lock\",\"mode\":\"local\",\"partial\":false,\"notes\":{},\"result\":$clean}]"
+f_dirty="[{\"file\":\"$first/package-lock.json\",\"format\":\"npm-lock\",\"mode\":\"local\",\"partial\":false,\"notes\":{},\"result\":$clean},{\"file\":\"$first/go.mod\",\"format\":\"go-mod\",\"mode\":\"local\",\"partial\":false,\"notes\":{},\"result\":$dirty}]"
+s_nodeps='[{"file":"empty/package.json","format":"npm","reason":"no_deps","message":"lists no dependencies"}]'
+s_unsup='[{"file":"vendor/yarn.lock","format":"yarn","reason":"unsupported","message":"not supported yet"}]'
+# A real-looking mix, counted like the CLI's counts(): sev keys, kev, malicious, unfixed, a
+# finding with no sev (counted under "").
+mix='{"n_components":40,"distros":null,"counts":{"total":5,"critical":2,"high":1,"low":1,"":1,"kev":1,"malicious":1,"unfixed":2},"findings":[{"sev":"critical","kev":true,"id":"CVE-2099-0010","ecosystem":"npm","name":"pkg-a","version":"1.0.0","fixed":"1.0.2","epss":0.91},{"sev":"critical","malicious":true,"id":"MAL-2099-0011","ecosystem":"npm","name":"pkg-b","version":"0.0.1","fixed":null,"unfixed":true},{"sev":"high","kev":false,"id":"GHSA-test-0012","ecosystem":"npm","name":"pkg-c","version":"2.0.0","fixed":"2.0.1"},{"sev":"low","id":"GHSA-test-0013","ecosystem":"npm","name":"pkg-d","version":"3.0.0","fixed":null,"unfixed":true},{"id":"GHSA-test-0014","ecosystem":"npm","name":"pkg-e","version":"4.0.0","fixed":"4.0.1","possible":true}],"format":"npm-lock","hidden_unfixed":0}'
+e_one='[{"file":"broken/go.mod","format":"go-mod","error":"malformed","message":"could not read it"}]'
+# fentry PATH PARTIAL RESULT: one file of a folder scan.
+fentry() { printf '{"file":"%s/%s","format":"npm-lock","mode":"local","partial":%s,"notes":{},"result":%s}' "$first" "$1" "$2" "$3"; }
+f_partial="[$(fentry package.json true "$clean")]"
+f_mix="[$(fentry a/package-lock.json false "$mix"),$(fentry b/package-lock.json false "$dirty")]"
+
+case "${FAKE_MODE:?}" in
+  # --- results ---------------------------------------------------------------------------
+  ok) all "$clean" ;;
+  findings) all "$dirty" "$clean" "$kev"; exit 1 ;;
+  multi-ok) all "$clean" "$clean" "$clean" ;;
+  multi-findings) all "$clean" "$dirty" "$kev"; exit 1 ;;
+  # --- not a result ------------------------------------------------------------------------
+  ok-no-json) exit 0 ;;
+  ok-bad-json) echo 'not json' ;;
+  ok-empty-object) echo '{}' ;;
+  ok-empty-list) echo '[]' ;;
+  ok-error-doc) echo '{"error":"internal"}' ;;
+  ok-two-docs) echo "$clean"; echo "$clean" ;;
+  ok-negative) echo '{"n_components":1,"distros":null,"counts":{"total":0,"high":-1},"findings":null}' ;;
+  ok-float) echo '{"n_components":1,"distros":null,"counts":{"total":0.5},"findings":null}' ;;
+  ok-string-count) echo '{"n_components":1,"distros":null,"counts":{"total":"0"},"findings":null}' ;;
+  ok-no-counts) echo '{"n_components":1,"distros":null,"findings":null}' ;;
+  ok-mismatch) echo '{"n_components":1,"distros":null,"counts":{"total":0},"findings":[{"sev":"high","id":"X"}]}' ;;
+  ok-null) echo 'null' ;;
+  ok-no-findings) echo '{"n_components":1,"distros":null,"counts":{"total":0}}' ;;
+  ok-no-distros) echo '{"n_components":1,"counts":{"total":0},"findings":null}' ;;
+  ok-no-components) echo '{"distros":null,"counts":{"total":0},"findings":null}' ;;
+  ok-zero-key) echo '{"n_components":1,"distros":null,"counts":{"total":0,"critical":0},"findings":null}' ;;
+  findings-sev-uncounted) # a critical finding, counts.total=1 but no "critical"
+    echo '{"n_components":1,"distros":null,"counts":{"total":1},"findings":[{"sev":"critical","id":"CVE-2099-0001","ecosystem":"npm","name":"x","version":"1","fixed":"2"}]}'
+    exit 1 ;;
+  findings-kev-uncounted) # a KEV finding with no "kev" count
+    echo '{"n_components":1,"distros":null,"counts":{"total":1,"high":1},"findings":[{"sev":"high","kev":true,"id":"CVE-2099-0002","ecosystem":"npm","name":"x","version":"1","fixed":"2"}]}'
+    exit 1 ;;
+  findings-wrong-sev) # counted as high, the finding says critical
+    echo '{"n_components":1,"distros":null,"counts":{"total":1,"high":1},"findings":[{"sev":"critical","id":"CVE-2099-0003","ecosystem":"npm","name":"x","version":"1","fixed":"2"}]}'
+    exit 1 ;;
+  real-mix) all "$mix" "$clean" "$kev"; exit 1 ;;
+  findings-no-json) exit 1 ;;
+  findings-error-doc) echo '{"error":"internal"}'; exit 1 ;;
+  # --- incomplete batch (several targets) ---------------------------------------------------
+  batch-short) echo "[{\"file\":\"$first\",\"result\":$clean}]" ;;
+  batch-object) echo "$clean" ;;
+  batch-renamed) echo "[{\"file\":\"$first\",\"result\":$clean},{\"file\":\"other.lock\",\"result\":$clean}]" ;;
+  batch-bad-counts) # the second target's critical finding is not counted
+    echo "[{\"file\":\"$first\",\"result\":$clean},{\"file\":\"${targets[1]:-x}\",\"result\":{\"n_components\":1,\"distros\":null,\"counts\":{\"total\":1},\"findings\":[{\"sev\":\"critical\",\"id\":\"X\"}]}}]"
+    exit 1 ;;
+  batch-bad-entry) echo "[{\"file\":\"$first\",\"result\":$clean},{\"file\":\"${targets[1]:-x}\",\"result\":{}}]" ;;
+  # --- exit 2 with a partial result ---------------------------------------------------------
+  error-partial) all "$dirty"; echo "vulnfox: $first: HTTP 500: internal" >&2; exit 2 ;;
+  quota-partial)
+    all "$clean"
+    echo "vulnfox: $first: HTTP 429: rate_limited: rate limited, retry in 45 s" >&2
+    exit 2 ;;
+  # --- directory scans (newer CLIs) ---------------------------------------------------------
+  disc-complete) disc true false "$f_clean" "$s_nodeps" '[]' 0 ;;
+  disc-findings) disc true false "$f_dirty" '[]' '[]' 1 1; exit 1 ;;
+  disc-skipped) disc false false "$f_clean" "$s_unsup" '[]' 0 ;;
+  disc-truncated) disc false true "$f_clean" '[]' '[]' 0 ;;
+  disc-errors) # a file failed: the CLI writes the result and exits 2
+    disc false false "$f_dirty" '[]' "$e_one" 1 1
+    echo "vulnfox: 1 dependency file could not be scanned" >&2
+    exit 2 ;;
+  disc-partial) disc false false "$f_partial" '[]' '[]' 0 ;;
+  disc-partial-complete) disc true false "$f_partial" '[]' '[]' 0 ;;
+  disc-no-partial-flag) disc false false "[{\"file\":\"$first/a.lock\",\"format\":\"npm-lock\",\"mode\":\"local\",\"notes\":{},\"result\":$clean}]" '[]' '[]' 0 ;;
+  disc-skipped-complete) disc true false "$f_clean" "$s_unsup" '[]' 0 ;;
+  disc-agg-uncounted) disc true false "$f_dirty" '[]' '[]' 1; exit 1 ;; # total=1 without critical
+  disc-file-uncounted) # file result counts the critical finding as total only
+    disc true false "[$(fentry go.mod false '{"n_components":1,"distros":null,"counts":{"total":1},"findings":[{"sev":"critical","id":"X"}]}')]" '[]' '[]' 1 1
+    exit 1 ;;
+  disc-real) # two files, aggregate counts like the CLI
+    printf '{"roots":["%s"],"complete":true,"truncated":false,"counts":{"total":6,"critical":3,"high":1,"low":1,"":1,"kev":1,"malicious":1,"unfixed":2},"files":%s,"skipped":%s,"errors":[]}\n' "$first" "$f_mix" "$s_nodeps"
+    exit 1 ;;
+  disc-nothing) disc true false '[]' "$s_nodeps" '[]' 0 ;;
+  disc-lying) disc true false "$f_clean" '[]' "$e_one" 0 ;;
+  disc-bad-counts) disc true false "$f_dirty" '[]' '[]' 0 ;;
+  disc-quota) # a file found in the folder hit the quota: no result
+    echo "vulnfox: $first/sub/go.mod: HTTP 429: rate_limited: daily scan quota of the account reached" >&2
+    exit 2 ;;
+  disc-429-name-network) # a found file named "HTTP 429" with a network error: not a quota
+    echo "vulnfox: $first/HTTP 429: x/go.mod: Post \"https://api.example.test/scan\": dial tcp: i/o timeout" >&2
+    exit 2 ;;
+  disc-429-name-500) # a found file whose name holds "HTTP 429: rate_limited", then an HTTP 500
+    echo "vulnfox: $first/HTTP 429: rate_limited: x/go.mod: HTTP 500: internal" >&2
+    exit 2 ;;
+  # --- quotas (exit 2 + HTTP 429) -----------------------------------------------------------
+  quota-scan) # CLI after #9: daily scan quota of the account (429 scope=scan)
+    [[ -n "$summary" ]] && printf '### VulnFox\n\ndaily scan quota of the account reached\n\n' >>"$summary"
+    echo "vulnfox: $first: HTTP 429: rate_limited: daily scan quota of the account reached: 50 per day, shared by all its keys (CLI, Action, MCP and web). Resets at 2026-12-23 00:00 UTC (in 3 h 05 min)." >&2
+    exit 2 ;;
+  quota-minute) # CLI after #9, requests per minute (429 scope=minute), Spanish
+    echo "vulnfox: $first: HTTP 429: rate_limited: límite de pedidos alcanzado (60 por minuto). Reintenta en 45 s." >&2
+    exit 2 ;;
+  quota-old) # CLI 0.3.0 / 0.4.0 (the action default today)
+    echo "vulnfox: $first: HTTP 429: rate_limited: rate limited, retry in 45 s" >&2
+    exit 2 ;;
+  quota-nocode) # a 429 whose body has no "error" field
+    echo "vulnfox: $first: HTTP 429: rate limited, retry in 0 s" >&2
+    exit 2 ;;
+  quota-100%) # a percent sign must not break the annotation
+    echo "vulnfox: $first: HTTP 429: rate_limited: 100% of the quota used" >&2
+    exit 2 ;;
+  # --- other errors (exit 2, not a quota) ---------------------------------------------------
+  server-error) echo "vulnfox: $first: HTTP 500: internal" >&2; exit 2 ;;
+  bad-key) echo "vulnfox: $first: HTTP 401: unauthorized: invalid API key" >&2; exit 2 ;;
+  network) echo "vulnfox: $first: Post \"https://api.example.test/scan\": dial tcp: i/o timeout" >&2; exit 2 ;;
+  open-error) echo "vulnfox: open $first: no such file or directory" >&2; exit 2 ;;
+  file-named-429) # "HTTP 429" in a file name is not a quota
+    echo "vulnfox: HTTP 429.lock: open HTTP 429.lock: no such file or directory" >&2
+    exit 2 ;;
+  name-429-then-500) # a target named "HTTP 429" that failed with an HTTP 500
+    echo "vulnfox: HTTP 429: HTTP 500: internal" >&2
+    exit 2 ;;
+  name-429-then-network) # a target named "HTTP 429" that failed with a network error
+    echo "vulnfox: HTTP 429: Post \"https://api.example.test/scan\": dial tcp: i/o timeout" >&2
+    exit 2 ;;
+  quota-then-other) # an earlier 429 line, but the error that stopped the CLI is another one
+    echo "vulnfox: warning: HTTP 429: rate_limited: rate limited, retry in 1 s" >&2
+    echo "vulnfox: $first: HTTP 500: internal" >&2
+    exit 2 ;;
+  quota-exit1) # a 429 text with exit 1 is not a quota stop (and has no result: must fail)
+    echo "vulnfox: $first: HTTP 429: rate_limited: rate limited, retry in 45 s" >&2
+    exit 1 ;;
+  crash) echo "panic: runtime error" >&2; exit 3 ;;
+  *) echo "fake-vulnfox: unknown FAKE_MODE" >&2; exit 99 ;;
+esac

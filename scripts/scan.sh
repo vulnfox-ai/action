@@ -29,28 +29,83 @@ if [[ "${VF_SUMMARY:-true}" == "true" && -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
 fi
 args+=(-- ${files[@]+"${files[@]}"})
 
-"$VF_BIN" "${args[@]}" >"$json"
-code=$?
+# The CLI's stderr goes on to the log as it comes (its own wording, untouched) and is kept to
+# tell a spent quota from other errors. PIPESTATUS also works in bash 3.2.
+err="$out_dir/stderr.log"
+"$VF_BIN" "${args[@]}" 2>&1 >"$json" | tee "$err" >&2
+code=${PIPESTATUS[0]}
 echo "json-file=$json" >>"$GITHUB_OUTPUT"
 
-# One target gives an object; several, a list of {file, result}.
-if [[ -s "$json" ]] && jq -e . "$json" >/dev/null 2>&1; then
-  # The findings in the log too (only structured fields: no third-party text).
-  jq -r '(if type == "array" then .[] else {file: "", result: .} end)
-    | .file as $f | .result.findings[]?
-    | [(.sev // "?"), (if .kev then "KEV" else "-" end), .id, "\(.ecosystem)/\(.name)@\(.version)",
-       ("fixed: " + (.fixed // "-")), $f]
-    | map(tostring | explode | map(if . < 32 or . == 127 then 32 else . end) | implode)
-    | join("  ")' "$json"
-  for k in total critical high kev malicious; do
-    n="$(jq --arg k "$k" '[if type == "array" then .[].result else . end | .counts[$k] // 0] | add // 0' "$json")"
-    echo "$k=$n" >>"$GITHUB_OUTPUT"
+# A spent quota is an HTTP 429 from the API. Exit 2 alone does not say it: every other error
+# (key, network, bad file) exits 2 too. The CLI's last error line is
+# "vulnfox: <target>: HTTP 429: rate_limited: <why>", so the API status must come right after
+# the target's name: a target named "HTTP 429" that fails another way is not a quota. When the
+# target is not one we gave (a file found in a directory), the line must carry the backend's
+# "HTTP 429: rate_limited" with no other HTTP status after it.
+# Old CLIs (0.3.0, 0.4.0) end with "rate limited, retry in N s"; newer ones say which quota
+# ran out and when it resets. Either way the line is shown as the CLI wrote it.
+quota=false
+cli_line=""
+if [[ "$code" == 2 ]]; then
+  cli_line="$(grep '^vulnfox: ' "$err" | tail -n 1 | LC_ALL=C tr -d '\000-\037\177' | cut -c 1-500)"
+  rest="${cli_line#vulnfox: }"
+  known=false
+  best=0
+  for t in ${files[@]+"${files[@]}"} ${images[@]+"${images[@]}"}; do
+    p="vulnfox: $t: " # the longest target name that starts the line wins
+    if [[ "$cli_line" == "$p"* && ${#p} -gt $best ]]; then
+      best=${#p}
+      rest="${cli_line#"$p"}"
+      known=true
+    fi
   done
+  if [[ "$known" == true ]]; then
+    [[ "$rest" =~ ^HTTP\ 429(:\ |$) ]] && quota=true
+  elif [[ "$rest" =~ (^|:\ )HTTP\ 429:\ rate_limited(:\ |$) ]]; then
+    after="${rest##*HTTP 429: rate_limited}"
+    [[ "$after" =~ HTTP\ [0-9]{3} ]] || quota=true
+  fi
 fi
+echo "quota-reached=$quota" >>"$GITHUB_OUTPUT"
+
+# Only a result with the real shape counts (scripts/result.jq): one JSON document, one result
+# per target or a directory scan, valid counts, at least one target scanned. Counts are
+# published only on exit 0 or 1; after an error (even with a partial result) they are not.
+walk=false
+for f in ${files[@]+"${files[@]}"}; do [[ -d "$f" ]] && walk=true; done
+targets="$(printf '%s\n' ${files[@]+"${files[@]}"} ${images[@]+"${images[@]}"} | jq -R . | jq -cs .)"
+check="$(jq -cs --argjson targets "$targets" --argjson walk "$walk" -f "$(dirname "$0")/result.jq" "$json" 2>/dev/null)" ||
+  check='{"ok":false,"why":"not valid JSON"}'
+[[ -n "$check" ]] || check='{"ok":false,"why":"no result"}'
+
+complete=false
+if [[ "$code" == 0 || "$code" == 1 ]]; then
+  if [[ "$(jq -r .ok <<<"$check")" != true ]]; then
+    echo "::error::vulnfox scan exited $code without a valid result ($(jq -r .why <<<"$check"))"
+    echo "complete=false" >>"$GITHUB_OUTPUT"
+    exit 2
+  fi
+  jq -r '.lines[]' <<<"$check"
+  for k in total critical high kev malicious; do
+    echo "$k=$(jq -r --arg k "$k" '.counts[$k]' <<<"$check")" >>"$GITHUB_OUTPUT"
+  done
+  complete="$(jq -r .complete <<<"$check")"
+  if [[ "$complete" != true ]]; then
+    echo "::warning::VulnFox did not check every dependency file in full: the counts are not complete (see the job summary)"
+  fi
+fi
+echo "complete=$complete" >>"$GITHUB_OUTPUT"
 
 case "$code" in
   0) ;;
   1) echo "::error::VulnFox found vulnerabilities at or above '$VF_FAIL_ON' (see the job summary)" ;;
-  *) echo "::error::vulnfox scan failed (exit $code)" ;;
+  *)
+    if [[ "$quota" == true ]]; then
+      # Workflow command data: % first, then line breaks (already removed above).
+      echo "::error title=VulnFox quota reached::${cli_line//\%/%25}"
+    else
+      echo "::error::vulnfox scan failed (exit $code)"
+    fi
+    ;;
 esac
 exit "$code"
