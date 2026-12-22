@@ -105,9 +105,12 @@ quota stopped the scan).
 
 The step never passes without a real result. On exit `0` or `1` the CLI's JSON must be one
 document with the shape a compatible CLI writes: one result for one target, one per target (in
-order) for several, or a folder scan with at least one file scanned. Counts must be whole
-numbers that match the findings. Anything else (an error document, `{}`, `[]`, a short batch)
-fails the step with exit `2` and says why.
+order) for several, or a folder scan with at least one file scanned. Each result needs its
+`findings` (`null` when there are none), and its counts must be exactly what the CLI counts from
+those findings (total, each severity, KEV, malicious, unfixed), also the totals of a folder scan.
+A folder scan marked complete must have no partial file, no error and no skipped file other than
+one with no dependencies. Anything else (an error document, `{}`, `[]`, a short batch, a critical
+finding not counted as critical) fails the step with exit `2` and says why.
 
 Counts (`total`, `critical`, ...) are only set on exit `0` or `1` with a valid result. After an
 error they are not set, even when the CLI wrote part of a result, so a stopped scan never

@@ -7,7 +7,11 @@
 #   several targets  [{file, result: <one target>}, ...] (one entry per target, in order)
 #   a directory      {roots, complete, truncated, counts, files: [{file, result, ...}],
 #                     skipped: [...], errors: [...]} (newer CLIs, when a target is a folder)
-# A result with no findings has "findings": null. counts has "total" and only the keys above 0.
+# Every result has n_components, distros, counts and findings ("findings": null when there are
+# none; a missing key is not the same). counts is what the CLI's counts() recomputes from the
+# findings (same in 0.3.0, 0.4.0 and later): "total", one key per severity, and "kev",
+# "malicious", "unfixed" when true; a key appears only above 0. The published counts must be
+# exactly that, so a critical finding cannot be reported as critical=0.
 #
 # $targets: the files and images given to the action, in order. $walk: a target is a directory.
 
@@ -17,14 +21,27 @@ def counts_ok: type == "object" and (.total | count) and all(.[]; count);
 
 def findings: if .findings == null then [] else .findings end;
 
+# The CLI's counts() (internal/cli/scan.go): total, then +1 per finding for its "sev" (a
+# non-string sev counts under ""), and for kev, malicious and unfixed when they are true.
+def recount: reduce .[] as $f ({total: length};
+  ($f.sev | if type == "string" then . else "" end) as $s
+  | .[$s] += 1
+  | if $f.kev == true then .kev += 1 else . end
+  | if $f.malicious == true then .malicious += 1 else . end
+  | if $f.unfixed == true then .unfixed += 1 else . end);
+
 def result_ok:
   type == "object"
+  and has("n_components") and has("distros") and has("counts") and has("findings")
   and (.counts | counts_ok)
   and (.n_components | count)
   and (.findings == null or (.findings | type == "array" and all(.[]; type == "object")))
-  and .counts.total == (findings | length);
+  and .counts == (findings | recount);
 
 def entry_ok: type == "object" and (.file | type == "string") and (.result | result_ok);
+
+# A file of a folder scan: also says whether the CLI read it only in part.
+def file_ok: entry_ok and (.partial | type == "boolean");
 
 def pick: {total, critical, high, kev, malicious} | map_values(. // 0);
 
@@ -51,12 +68,15 @@ else .[0] as $d
       elif ($d.files | type) != "array" or ($d.skipped | type) != "array" or ($d.errors | type) != "array" then
         fail("files, skipped or errors missing in the directory scan result")
       elif ($d.files | length) == 0 then fail("nothing was scanned")
-      elif ($d.files | all(.[]; entry_ok) | not) then fail("a scanned file has no valid result")
+      elif ($d.files | all(.[]; file_ok) | not) then fail("a scanned file has no valid result")
       elif ($d.counts | counts_ok | not) then fail("no valid counts")
-      elif $d.counts.total != ([$d.files[].result | findings | length] | add) then
+      elif $d.counts != ([$d.files[].result | findings[]] | recount) then
         fail("counts do not match the findings")
       elif $d.complete and ($d.truncated or ($d.errors | length) > 0) then
         fail("marked complete with errors or a truncated walk")
+      elif $d.complete and any($d.files[]; .partial) then fail("marked complete with a partial file")
+      elif $d.complete and any($d.skipped[]; .reason != "no_deps") then
+        fail("marked complete with files not scanned")
       else {ok: true, complete: $d.complete, counts: ($d.counts | pick),
             lines: [$d.files[] | .file as $f | .result | lines($f)]}
       end
