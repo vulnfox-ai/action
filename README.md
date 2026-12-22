@@ -90,8 +90,9 @@ permissions:
 
 ## Outputs
 
-`total`, `critical`, `high`, `kev`, `malicious`, `sarif-file`, `json-file` (the full result) and
-`quota-reached` (`true` when an API quota stopped the scan).
+`total`, `critical`, `high`, `kev`, `malicious`, `sarif-file`, `json-file` (the full result),
+`complete` (`true` when every target was checked in full) and `quota-reached` (`true` when an API
+quota stopped the scan).
 
 ## Exit codes and quotas
 
@@ -102,11 +103,21 @@ permissions:
 | `2` with an HTTP 429 | fails, `quota-reached=true` | "VulnFox quota reached" with the CLI's own message |
 | `2` (any other error) | fails, `quota-reached=false` | "vulnfox scan failed (exit 2)" |
 
-The step never passes without a result: exit `0` or `1` without a valid JSON result fails too.
-Counts are only set when there is a result, so a stopped scan never reports `total=0`.
+The step never passes without a real result. On exit `0` or `1` the CLI's JSON must be one
+document with the shape a compatible CLI writes: one result for one target, one per target (in
+order) for several, or a folder scan with at least one file scanned. Counts must be whole
+numbers that match the findings. Anything else (an error document, `{}`, `[]`, a short batch)
+fails the step with exit `2` and says why.
 
-A spent quota is told apart from other errors by the CLI's error line (`HTTP 429`), not by the
-exit code: key, network and file errors also exit `2`. The message is shown as the CLI wrote it.
+Counts (`total`, `critical`, ...) are only set on exit `0` or `1` with a valid result. After an
+error they are not set, even when the CLI wrote part of a result, so a stopped scan never
+reports `total=0`. When a folder scan skipped files or stopped early, the counts are set but
+`complete` is `false` and the step shows a warning.
+
+A spent quota is told apart from other errors by the CLI's last error line, not by the exit
+code: key, network and file errors also exit `2`. The API's `HTTP 429` must come right after the
+target's name, so a file whose name holds "HTTP 429" and fails another way is not a quota. The
+message is shown as the CLI wrote it.
 The CLI never retries on its own, and neither does the action.
 
 - **Which quota.** Each key has 60 requests per minute and 5,000 per day during the beta. If
@@ -141,8 +152,8 @@ requests against your quota (see [Exit codes and quotas](#exit-codes-and-quotas)
 ## Tests
 
 `tests/contract.sh` runs `scripts/scan.sh` against a simulated CLI (`tests/fake-vulnfox`): success,
-findings, spent quotas (old and new CLI wording), generic errors and results missing. No network
-and no API key. CI runs it on Linux and macOS.
+findings, folder scans, spent quotas (old and new CLI wording), generic errors, partial and
+invalid results, incomplete batches. No network and no API key. CI runs it on Linux and macOS.
 
 ## License
 
