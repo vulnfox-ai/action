@@ -76,6 +76,9 @@ outputs:
   json-file:
     description: Path of the full JSON result.
     value: ${{ steps.scan.outputs.json-file }}
+  quota-reached:
+    description: true when the scan stopped because an API quota ran out (HTTP 429), false otherwise.
+    value: ${{ steps.scan.outputs.quota-reached }}
 
 runs:
   using: composite
