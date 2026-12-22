@@ -76,6 +76,9 @@ outputs:
   json-file:
     description: Path of the full JSON result.
     value: ${{ steps.scan.outputs.json-file }}
+  complete:
+    description: true when the result is complete (every target, and every dependency file of a folder, checked in full); false after an error or when the CLI skipped files.
+    value: ${{ steps.scan.outputs.complete }}
   quota-reached:
     description: true when the scan stopped because an API quota ran out (HTTP 429), false otherwise.
     value: ${{ steps.scan.outputs.quota-reached }}
