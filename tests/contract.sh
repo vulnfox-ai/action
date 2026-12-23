@@ -54,6 +54,7 @@ check() { # name condition...
 has() { grep -qF -- "$2" <<<"$1"; }
 hasnt() { ! grep -qF -- "$2" <<<"$1"; }
 is() { [[ "$1" == "$2" ]]; }
+line() { grep -qxF -- "$2" <<<"$1"; } # a whole line, e.g. an empty output "quota-scope="
 
 # No counts at all, not complete (an error or no valid result).
 no_counts() {
@@ -66,6 +67,7 @@ generic() {
   local m="$1" c="${2:-2}"
   check "$m: exit $c" is "$code" "$c"
   check "$m: quota-reached=false" has "$outputs" "quota-reached=false"
+  check "$m: quota-scope empty" line "$outputs" "quota-scope="
   check "$m: generic annotation" has "$out" "::error::vulnfox scan failed (exit $c)"
   check "$m: no quota annotation" hasnt "$out" "quota reached"
   no_counts "$m"
@@ -86,6 +88,7 @@ check "ok: total=0" has "$outputs" "total=0"
 check "ok: critical=0" has "$outputs" "critical=0"
 check "ok: complete=true" has "$outputs" "complete=true"
 check "ok: quota-reached=false" has "$outputs" "quota-reached=false"
+check "ok: quota-scope empty" line "$outputs" "quota-scope="
 check "ok: no annotation" hasnt "$out" "::"
 
 run multi-ok VF_FILES="package-lock.json go.mod" VF_IMAGES="nginx:1.27"
@@ -127,12 +130,15 @@ check "real mix, one target: critical=2" has "$outputs" "critical=2"
 check "real mix, one target: total=5" has "$outputs" "total=5"
 
 # --- quota (2 + HTTP 429) -----------------------------------------------------------------
-msg_scan="vulnfox: package-lock.json: HTTP 429: rate_limited: daily scan quota of the account reached: 50 per day, shared by all its keys (CLI, Action, MCP and web). Resets at 2026-12-23 00:00 UTC (in 3 h 05 min)."
+msg_scan="vulnfox: package-lock.json: HTTP 429: rate_limited: daily scan quota of the account reached: 50 per day, shared by all its keys (CLI, Action, MCP and web). It resets at 2026-12-23 00:00 UTC (in 3 h 05 min). Not retried automatically: run it again then."
+own_scan="::error title=VulnFox daily scan quota reached::The account's daily scan quota is spent. It is shared by every key of the account (CLI, Action, MCP and web) and resets at 00:00 UTC. The action does not retry: run the job again after the reset."
 run quota-scan
 check "quota-scan: exit 2" is "$code" 2
 check "quota-scan: quota-reached=true" has "$outputs" "quota-reached=true"
+check "quota-scan: quota-scope=scan" has "$outputs" "quota-scope=scan"
 check "quota-scan: CLI message kept as is in the log" has "$err" "$msg_scan"
-check "quota-scan: CLI message in the annotation" has "$out" "::error title=VulnFox quota reached::$msg_scan"
+check "quota-scan: own message with the CLI line" has "$out" "$own_scan $msg_scan"
+check "quota-scan: not the generic quota title" hasnt "$out" "title=VulnFox quota reached"
 check "quota-scan: no generic failure text" hasnt "$out" "vulnfox scan failed"
 check "quota-scan: CLI summary kept" has "$summary" "daily scan quota of the account reached"
 no_counts "quota-scan"
@@ -140,11 +146,32 @@ no_counts "quota-scan"
 run quota-minute VF_LANG=es
 check "quota-minute (es): quota-reached=true" has "$outputs" "quota-reached=true"
 check "quota-minute (es): Spanish CLI text kept" has "$out" "límite de pedidos alcanzado (60 por minuto). Reintenta en 45 s."
+check "quota-minute (es): quota-scope=request" has "$outputs" "quota-scope=request"
+check "quota-minute (es): generic quota title" has "$out" "::error title=VulnFox quota reached::"
+check "quota-minute (es): no scan message" hasnt "$out" "daily scan quota reached"
+
+run quota-minute-en
+check "quota-minute (en): quota-scope=request" has "$outputs" "quota-scope=request"
+check "quota-minute (en): generic quota title" has "$out" "::error title=VulnFox quota reached::vulnfox: package-lock.json: HTTP 429: rate_limited: request limit reached (60 per minute). Retry in 45 s."
+
+run quota-scan-es VF_LANG=es
+check "quota-scan (es): quota-scope=scan" has "$outputs" "quota-scope=scan"
+check "quota-scan (es): own message" has "$out" "$own_scan"
+check "quota-scan (es): Spanish CLI text kept" has "$out" "se agotó el cupo diario de escaneos de la cuenta: 50 por día"
+
+run quota-scan-nolimit
+check "quota-scan without limit: quota-scope=scan" has "$outputs" "quota-scope=scan"
+check "quota-scan without limit: own message" has "$out" "$own_scan"
+
+run scan-words-500 VF_FILES="daily scan quota of the account reached.lock"
+generic "scan quota words in a file name, then HTTP 500"
+check "scan quota words in a file name: quota-scope empty" line "$outputs" "quota-scope="
 
 run quota-old
 check "quota-old (CLI 0.3.0/0.4.0): exit 2" is "$code" 2
 check "quota-old: quota-reached=true" has "$outputs" "quota-reached=true"
 check "quota-old: old CLI text kept" has "$out" "::error title=VulnFox quota reached::vulnfox: package-lock.json: HTTP 429: rate_limited: rate limited, retry in 45 s"
+check "quota-old: quota-scope=request" has "$outputs" "quota-scope=request"
 
 run quota-nocode
 check "429 without error code: quota-reached=true" has "$outputs" "quota-reached=true"
@@ -266,6 +293,7 @@ run disc-complete; invalid "directory shape for a file" "not a scan result"
 
 run disc-quota VF_FILES=@repo
 check "folder, found file hit the quota: quota-reached=true" has "$outputs" "quota-reached=true"
+check "folder, found file hit the scan quota: quota-scope=scan" has "$outputs" "quota-scope=scan"
 for mode in disc-429-name-network disc-429-name-500; do
   run "$mode" VF_FILES=@repo
   generic "$mode"
