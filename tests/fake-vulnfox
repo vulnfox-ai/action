@@ -142,7 +142,19 @@ case "${FAKE_MODE:?}" in
   # --- quotas (exit 2 + HTTP 429) -----------------------------------------------------------
   quota-scan) # CLI after #9: daily scan quota of the account (429 scope=scan)
     [[ -n "$summary" ]] && printf '### VulnFox\n\ndaily scan quota of the account reached\n\n' >>"$summary"
-    echo "vulnfox: $first: HTTP 429: rate_limited: daily scan quota of the account reached: 50 per day, shared by all its keys (CLI, Action, MCP and web). Resets at 2026-12-23 00:00 UTC (in 3 h 05 min)." >&2
+    echo "vulnfox: $first: HTTP 429: rate_limited: daily scan quota of the account reached: 50 per day, shared by all its keys (CLI, Action, MCP and web). It resets at 2026-12-23 00:00 UTC (in 3 h 05 min). Not retried automatically: run it again then." >&2
+    exit 2 ;;
+  quota-scan-es) # the same in Spanish (--lang es), as internal/ui/i18n.go writes it
+    echo "vulnfox: $first: HTTP 429: rate_limited: se agotó el cupo diario de escaneos de la cuenta: 50 por día, compartido por todas sus keys (CLI, Action, MCP y web). Se renueva a las 2026-12-23 00:00 UTC (en 3 h 05 min). No se reintenta solo: vuelve a correrlo entonces." >&2
+    exit 2 ;;
+  quota-scan-nolimit) # scope=scan without "limit" in the body
+    echo "vulnfox: $first: HTTP 429: rate_limited: daily scan quota of the account reached. It resets at 00:00 UTC. Not retried automatically: run it again then." >&2
+    exit 2 ;;
+  quota-minute-en) # requests per minute (429 scope=minute), English
+    echo "vulnfox: $first: HTTP 429: rate_limited: request limit reached (60 per minute). Retry in 45 s." >&2
+    exit 2 ;;
+  scan-words-500) # the scan quota wording in a file name, then an HTTP 500: not a quota
+    echo "vulnfox: daily scan quota of the account reached.lock: HTTP 500: internal" >&2
     exit 2 ;;
   quota-minute) # CLI after #9, requests per minute (429 scope=minute), Spanish
     echo "vulnfox: $first: HTTP 429: rate_limited: límite de pedidos alcanzado (60 por minuto). Reintenta en 45 s." >&2

@@ -44,7 +44,7 @@ inputs:
   version:
     description: VulnFox CLI version to use.
     required: false
-    default: 0.3.0
+    default: 0.5.0
   api-url:
     description: API base URL (only to test against another environment).
     required: false
@@ -82,6 +82,9 @@ outputs:
   quota-reached:
     description: true when the scan stopped because an API quota ran out (HTTP 429), false otherwise.
     value: ${{ steps.scan.outputs.quota-reached }}
+  quota-scope:
+    description: Which quota stopped the scan - scan (the account's daily scan quota, CLI 0.5.0 or later), request (requests per minute or per day, or an older CLI that does not say) or empty when no quota ran out.
+    value: ${{ steps.scan.outputs.quota-scope }}
 
 runs:
   using: composite

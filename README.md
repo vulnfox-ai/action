@@ -84,15 +84,16 @@ permissions:
 | `sarif` | `false` | Write a SARIF file (see `sarif-file`). |
 | `summary` | `true` | Add the findings table to the job summary. |
 | `lang` | `en` | Summary language: `en` or `es`. |
-| `version` | `0.3.0` | VulnFox CLI version. |
+| `version` | `0.5.0` | VulnFox CLI version. |
 
 "Possible" findings (the version could not be compared) never fail the build.
 
 ## Outputs
 
 `total`, `critical`, `high`, `kev`, `malicious`, `sarif-file`, `json-file` (the full result),
-`complete` (`true` when every target was checked in full) and `quota-reached` (`true` when an API
-quota stopped the scan).
+`complete` (`true` when every target was checked in full), `quota-reached` (`true` when an API
+quota stopped the scan) and `quota-scope` (`scan` for the account's daily scan quota, `request`
+for a request limit or an older CLI, empty when no quota ran out).
 
 ## Exit codes and quotas
 
@@ -100,7 +101,8 @@ quota stopped the scan).
 |---|---|---|
 | `0` | passes | none |
 | `1` | fails | findings at or above `fail-on` |
-| `2` with an HTTP 429 | fails, `quota-reached=true` | "VulnFox quota reached" with the CLI's own message |
+| `2` with an HTTP 429 for the daily scan quota | fails, `quota-reached=true`, `quota-scope=scan` | "VulnFox daily scan quota reached": shared by the whole account, resets at 00:00 UTC, no retry, then the CLI's own message |
+| `2` with any other HTTP 429 | fails, `quota-reached=true`, `quota-scope=request` | "VulnFox quota reached" with the CLI's own message |
 | `2` (any other error) | fails, `quota-reached=false` | "vulnfox scan failed (exit 2)" |
 
 The step never passes without a real result. On exit `0` or `1` the CLI's JSON must be one
@@ -123,15 +125,23 @@ target's name, so a file whose name holds "HTTP 429" and fails another way is no
 message is shown as the CLI wrote it.
 The CLI never retries on its own, and neither does the action.
 
-- **Which quota.** Each key has 60 requests per minute and 5,000 per day during the beta. If
-  VulnFox turns on account-wide quotas, these limits are shared by all keys of the account (CLI,
-  Action, MCP and web) instead of counted per key, and a daily cap on scans per account may
-  apply as well. Neither is on by default: check your plan before you rely on it.
-- **How clear the message is.** CLI 0.3.0 and 0.4.0 (`version` default today) say
-  `HTTP 429: rate_limited: rate limited, retry in N s`. The next CLI release says which quota ran
-  out, its size, when it resets and that the scan quota is shared, and also leaves that reason in
-  the job summary. Once that release is published, the `version` default moves to it (or set
-  `version` yourself). `quota-reached` works with both.
+- **Which quota.** By default each key has 60 requests per minute and 5,000 per day during the
+  beta.
+- **Shared account quota.** When VulnFox turns on account-wide quotas (`QUOTA_SCOPE=account` on
+  the API), those 60 requests per minute and 5,000 per day belong to the account: every key of
+  the account shares them, whether it is used by the action, the CLI or the MCP server. A busy CI
+  can then leave your terminal and your AI agents without quota, and the other way around. If
+  the daily scan quota is also on (`SCAN_QUOTA` on the API), the account gets 50 scans per UTC
+  day on top of that, shared the same way (action, CLI, MCP and web). Each scan request counts:
+  one per file (a folder with 10 dependency files uses 10) and one per batch of up to 5,000
+  packages of an image. Neither is on by
+  default: check your plan before you rely on it.
+- **Which message.** With the daily scan quota spent, the step says "VulnFox daily scan quota
+  reached", that the quota is shared by the account and resets at 00:00 UTC, and that the action
+  does not retry, followed by the CLI's line (quota size and reset time). Other 429s keep "VulnFox
+  quota reached" with the CLI's line. CLI 0.3.0 and 0.4.0 only say `HTTP 429: rate_limited:
+  rate limited, retry in N s`, so with them `quota-scope` is always `request`. `quota-reached`
+  works with every version.
 
 ```yaml
       - uses: vulnfox-ai/action@v1

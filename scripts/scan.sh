@@ -44,7 +44,12 @@ echo "json-file=$json" >>"$GITHUB_OUTPUT"
 # "HTTP 429: rate_limited" with no other HTTP status after it.
 # Old CLIs (0.3.0, 0.4.0) end with "rate limited, retry in N s"; newer ones say which quota
 # ran out and when it resets. Either way the line is shown as the CLI wrote it.
+# quota-scope tells the account's daily scan quota (429 scope=scan, CLI 0.5.0+: its reason
+# starts with the CLI's own wording, in en or es) from a request limit (per minute or per day,
+# or an old CLI that does not say).
 quota=false
+scope=""
+reason=""
 cli_line=""
 if [[ "$code" == 2 ]]; then
   cli_line="$(grep '^vulnfox: ' "$err" | tail -n 1 | LC_ALL=C tr -d '\000-\037\177' | cut -c 1-500)"
@@ -60,13 +65,27 @@ if [[ "$code" == 2 ]]; then
     fi
   done
   if [[ "$known" == true ]]; then
-    [[ "$rest" =~ ^HTTP\ 429(:\ |$) ]] && quota=true
+    if [[ "$rest" =~ ^HTTP\ 429(:\ |$) ]]; then
+      quota=true
+      reason="${rest#HTTP 429}"
+      reason="${reason#: rate_limited}"
+    fi
   elif [[ "$rest" =~ (^|:\ )HTTP\ 429:\ rate_limited(:\ |$) ]]; then
     after="${rest##*HTTP 429: rate_limited}"
-    [[ "$after" =~ HTTP\ [0-9]{3} ]] || quota=true
+    if [[ ! "$after" =~ HTTP\ [0-9]{3} ]]; then
+      quota=true
+      reason="$after"
+    fi
   fi
 fi
+if [[ "$quota" == true ]]; then
+  scope=request
+  case "${reason#: }" in
+    "daily scan quota of the account reached"* | "se agotó el cupo diario de escaneos de la cuenta"*) scope=scan ;;
+  esac
+fi
 echo "quota-reached=$quota" >>"$GITHUB_OUTPUT"
+echo "quota-scope=$scope" >>"$GITHUB_OUTPUT"
 
 # Only a result with the real shape counts (scripts/result.jq): one JSON document, one result
 # per target or a directory scan, valid counts, at least one target scanned. Counts are
@@ -100,8 +119,10 @@ case "$code" in
   0) ;;
   1) echo "::error::VulnFox found vulnerabilities at or above '$VF_FAIL_ON' (see the job summary)" ;;
   *)
-    if [[ "$quota" == true ]]; then
+    if [[ "$scope" == scan ]]; then
       # Workflow command data: % first, then line breaks (already removed above).
+      echo "::error title=VulnFox daily scan quota reached::The account's daily scan quota is spent. It is shared by every key of the account (CLI, Action, MCP and web) and resets at 00:00 UTC. The action does not retry: run the job again after the reset. ${cli_line//\%/%25}"
+    elif [[ "$quota" == true ]]; then
       echo "::error title=VulnFox quota reached::${cli_line//\%/%25}"
     else
       echo "::error::vulnfox scan failed (exit $code)"
