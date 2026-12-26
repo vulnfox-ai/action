@@ -25,7 +25,7 @@ jobs:
   scan:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: vulnfox-ai/action@v1
         with:
           api-key: ${{ secrets.VULNFOX_KEY }}
@@ -56,7 +56,7 @@ permissions:
   security-events: write
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: vulnfox-ai/action@v1
         id: vulnfox
         with:
@@ -64,8 +64,8 @@ permissions:
           files: go.mod
           sarif: true
           fail-on: none
-      - uses: github/codeql-action/upload-sarif@v3
-        if: always()
+      - uses: github/codeql-action/upload-sarif@v4
+        if: always() && steps.vulnfox.outputs.sarif-file != ''
         with:
           sarif_file: ${{ steps.vulnfox.outputs.sarif-file }}
           category: vulnfox
@@ -76,7 +76,7 @@ permissions:
 | Input | Default | |
 |---|---|---|
 | `api-key` | (required) | VulnFox API key. |
-| `files` | | Lockfiles or SBOMs, separated by spaces or new lines. |
+| `files` | | Lockfiles, SBOMs or folders, separated by spaces or new lines. A folder (for example `.`) is walked like `vulnfox scan`: it also finds `pom.xml`, `yarn.lock`, `pnpm-lock.yaml`, `uv.lock`, `Pipfile.lock` and `gradle.lockfile`. Set `files`, `image` or both. |
 | `image` | | Container images, separated by spaces or new lines. |
 | `platform` | | Image platform, e.g. `linux/arm64`. |
 | `fail-on` | `high` | `none`, `kev`, `critical` (includes KEV), `high`, `medium`, `low` or `any`. |
@@ -85,6 +85,8 @@ permissions:
 | `summary` | `true` | Add the findings table to the job summary. |
 | `lang` | `en` | Summary language: `en` or `es`. |
 | `version` | `0.5.0` | VulnFox CLI version. |
+| `api-url` | | API base URL, only to test against another environment. |
+| `token` | `github.token` | Token used to download the CLI release from GitHub. |
 
 "Possible" findings (the version could not be compared) never fail the build.
 
