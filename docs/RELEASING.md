@@ -78,7 +78,9 @@ ruleset and version `2.0.0` are refused.
 
 3. Same inputs with `publish=true`; approve the `release` environment. The draft job checks
    everything again after the approval; if `main` moved or the tag appeared, it stops.
-4. Review the draft and publish it by hand. Publishing creates the immutable tag `v1.Y.Z`.
+4. Review the draft and publish it by hand. **Pending:** while "Freeze tags" covers every tag,
+   publishing is expected to be refused (step 4 of the setup). Once a proven route exists,
+   publishing creates the immutable tag `v1.Y.Z`.
 5. Verify (gh 2.67 or newer): `bash scripts/release_verify.sh v1.Y.Z <sha>`. It checks the tag,
    that the release is published and immutable, the checksum, the provenance (this repository's
    `release.yml`, `refs/heads/main`, the SHA, GitHub-hosted runner) and that the archive is
@@ -93,7 +95,7 @@ ruleset and version `2.0.0` are refused.
   it, and this flow adds no bypass (not even a temporary admin one). Users of `@v1` keep today's
   code, which this change does not touch (`action.yml`, `scripts/install.sh`, `scripts/scan.sh`).
 - **First release of this flow:** `v1.0.0` on the merge commit of a PR, once this change is
-  merged. Announce it in the README and the release notes: pin `@v1.0.0` or its SHA.
+  merged and publishing has a proven tag route (setup, step 4). Announce it in the README and the release notes: pin `@v1.0.0` or its SHA.
 - **The "v1.0" release on `v1`:** leave it. Nothing is deleted. Immutable releases apply only to
   releases published after they are turned on, so it does not change; `v1` is frozen anyway.
 - **Never** create a release on `v1` again.
@@ -110,7 +112,8 @@ Today the repository blocks this flow on purpose, and nothing here changes that:
 - **"Freeze tags"** blocks creating, updating and deleting every tag, with no bypass, so publishing
   a release (which creates its tag) is expected to be refused.
 
-Suggested changes, in this order. None adds a bypass, none opens `push`, none deletes anything.
+Suggested changes, in this order. None adds a bypass, opens `push`, opens tag creation or deletes
+anything.
 
 1. **Environment `release`:** required reviewer the owner, deployment branches `main` only, no
    secrets.
@@ -132,18 +135,33 @@ Suggested changes, in this order. None adds a bypass, none opens `push`, none de
    done
    ```
 
-4. **Tags without any bypass:**
-   - edit "Freeze tags": add `exclude: refs/tags/v1.*.*` (fnmatch, `*` does not cross `/`). `v1`
-     and every other tag stay frozen;
-   - add a tag ruleset "Release tags" on `refs/tags/v1.*.*` with "Restrict updates" and
-     "Restrict deletions" only, **no** "Restrict creations" and an empty bypass list.
+4. **Tags: "Freeze tags" stays as it is. Publishing is pending, not part of this setup.** With
+   steps 1 to 3 the flow can do dry runs and create drafts (a draft does not create its tag).
+   Publishing a draft creates the tag, and "Freeze tags" is expected to refuse it. Do not open tag
+   creation to everyone with write access: a tag created by someone else before publishing (the
+   guard runs before the draft, publishing comes later) would be accepted by users who pin it, and
+   the goal is that no arbitrary tag can exist, above all here, where users run the tagged code
+   directly.
 
-   Publishing the draft can then create its tag; nobody can move or delete it, and immutable
-   releases lock it too. Trade-off: anyone with write access can create a `v1.Y.Z` tag first. The
-   guard refuses a version whose tag exists, so the worst case is a burned version number (use the
-   next patch); nothing builds or publishes from a tag. Users pinning a squatted tag would get
-   that commit, so the release notes give the SHA and `release_verify.sh` checks tag, release and
-   provenance together.
+   **Preconditions before turning on any tag route** (all of them; none is met by this change):
+   - creating `refs/tags/v1.*.*` is restricted to **one authorized publishing identity** (for
+     example a team with only the owner, or a dedicated GitHub App), as the only bypass of a
+     ruleset that restricts **creation** of that pattern alone. No role bypass (admin, maintain,
+     write), no bypass on any other rule;
+   - updating and deleting `refs/tags/v1.*.*` stay blocked by a **separate** ruleset with no
+     bypass, and immutable releases are on;
+   - `v1` and every other tag stay frozen by "Freeze tags", which excludes only
+     `refs/tags/v1.*.*`;
+   - right before publishing, the owner checks that the draft targets the guarded SHA and that no
+     `v1.Y.Z` tag exists (`gh api repos/vulnfox-ai/action/git/matching-refs/tags/v`), then runs
+     `scripts/release_verify.sh` after publishing;
+   - the route is **proven** first in a test repository with the same rulesets: publishing a draft
+     as the authorized identity creates the tag, and creating the tag as any other write user
+     (push, API, release UI) is refused. The docs do not say whether publishing a release is
+     checked against "Restrict creations", so this cannot be assumed.
+
+   Until that proof exists there is no tested route: keep "Freeze tags", leave publishing pending,
+   and make no promise about tags. This change gives no guarantee about who can create a tag.
 5. Keep "Main via tested PR" as it is: the guard relies on it.
 
 Checked against the official docs on 2026-12-27:
@@ -152,11 +170,11 @@ Checked against the official docs on 2026-12-27:
 [rulesets](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/creating-rulesets-for-a-repository),
 [immutable releases](https://docs.github.com/en/code-security/supply-chain-security/understanding-your-software-supply-chain/immutable-releases).
 Not stated in the docs: how two policies on the same workflow combine (avoided by the exclude),
-and whether publishing a release is checked against "Restrict creations" (avoided by not using
-it). Not tried live: changing settings is out of scope for this change.
+and whether publishing a release is checked against "Restrict creations" (why step 4 needs a
+proof first). Not tried live: changing settings is out of scope for this change.
 
-**Rollback of the setup:** remove the `exclude` from both, delete the "Release tags" ruleset and
-the "Release by owner" policy. Everything is refused and frozen again.
+**Rollback of the setup:** remove the `exclude` from "PR events only" and delete the "Release by
+owner" policy. "Freeze tags" was never changed.
 
 ## Limits
 
