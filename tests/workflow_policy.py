@@ -172,13 +172,23 @@ if "type: boolean" not in pub or "default: false" not in pub:
     err("release.yml: publish must be boolean and default to false (dry run)")
 if [s.strip() for s in block(r, "permissions", 0)] != ["permissions: {}"]:
     err("release.yml: top-level permissions must be {}")
-if not re.search(r'^\s*OWNER_ACTOR_ID:\s*"?[0-9]+"?\s*$', "\n".join(block(r, "env", 0)), re.M):
+renv = "\n".join(block(r, "env", 0))
+if not re.search(r'^\s*OWNER_ACTOR_ID:\s*"?[0-9]+"?\s*$', renv, re.M):
     err("release.yml: OWNER_ACTOR_ID must be a numeric actor id")
+# The guard proves CI through test.yml's pull_request run on the PR head; both guard runs read
+# these from the workflow env.
+for need in ['REQUIRED_MAJOR: "1"', "CI_WORKFLOW: .github/workflows/test.yml",
+             "contract (ubuntu-latest)", "contract (macos-latest)"]:
+    if need not in renv:
+        err(f"release.yml: workflow env needs {need}")
 rj = block(r, "jobs", 0)
 want = {
-    "verify": {"contents": "read", "checks": "read", "pull-requests": "read"},
+    # actions: read lets the guard read the test.yml run on the PR head (CI runs only on PRs).
+    "verify": {"contents": "read", "checks": "read", "pull-requests": "read", "actions": "read"},
     "package": {"contents": "read"},
-    "draft": {"contents": "write", "id-token": "write", "attestations": "write"},
+    # The draft job runs the guard again after the approval, so it needs the same reads.
+    "draft": {"contents": "write", "id-token": "write", "attestations": "write",
+              "checks": "read", "pull-requests": "read", "actions": "read"},
 }
 if sorted(children(rj, 2)) != sorted(want):
     err(f"release.yml: want jobs {sorted(want)}, got {children(rj, 2)}")
@@ -190,7 +200,7 @@ v = "\n".join(block(rj, "verify", 2))
 if "bash scripts/release_guard.sh" not in v:
     err("release.yml/verify: must run scripts/release_guard.sh")
 for need in ["GITHUB_ACTOR_ID: ${{ github.actor_id }}", "VERSION: ${{ inputs.version }}",
-             "SHA: ${{ inputs.sha }}", 'REQUIRED_MAJOR: "1"', "contract (ubuntu-latest)", "contract (macos-latest)"]:
+             "SHA: ${{ inputs.sha }}", "GH_TOKEN: ${{ github.token }}"]:
     if need not in v:
         err(f"release.yml/verify: guard needs {need}")
 pk = "\n".join(block(rj, "package", 2))
@@ -212,9 +222,23 @@ if "actions/attest-build-provenance@" not in ds:
     err("release.yml/draft: provenance attestation missing")
 if not re.search(r'gh release create "\$TAG" .*--draft --target "\$SHA"', ds):
     err("release.yml/draft: release must be a draft targeting the verified SHA")
-for bad in ["gh release edit", "--draft=false", "git push", "git tag", "refs/tags/v1"]:
+# After the approval and before anything is written: the guard again, the same tag, no release
+# or draft for the tag yet; after creating: the draft targets the SHA.
+g = ds.find("bash scripts/release_guard.sh")
+writes_at = [i for i in (ds.find("actions/attest-build-provenance@"), ds.find("gh release create")) if i >= 0]
+first_write = min(writes_at) if writes_at else -1
+if g < 0:
+    err("release.yml/draft: must run scripts/release_guard.sh again after the approval")
+elif first_write >= 0 and g > first_write:
+    err("release.yml/draft: the guard must run again before provenance and the release")
+for need, why in [('test "$out" = "tag=$TAG"', "the guard must confirm the same tag as verify"),
+                  ("/releases?per_page=100", "must refuse an existing release or draft for the tag"),
+                  ('test "$target" = "$SHA"', "must check that the draft targets the verified SHA")]:
+    if need not in ds:
+        err(f"release.yml/draft: {why}")
+for bad in ["gh release edit", "gh release delete", "--draft=false", "git push", "git tag", "refs/tags/v1"]:
     if bad in ds:
-        err(f"release.yml/draft: {bad!r} not allowed (the owner publishes and moves v1 by hand)")
+        err(f"release.yml/draft: {bad!r} not allowed (the owner publishes by hand; v1 stays frozen)")
 
 # action.yml: user inputs reach scripts only through env; CLI version pinned; token is the
 # caller's job token by default (never a secret of this repository).
