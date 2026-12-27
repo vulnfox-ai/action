@@ -22,3 +22,5 @@ jobs:
         run: bash tests/contract.sh
       - name: Release guard tests (fake gh, no network)
         run: bash tests/release_guard_test.sh
+      - name: Workflow policy (offline)
+        run: python3 tests/workflow_policy.py
