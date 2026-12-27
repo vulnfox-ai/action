@@ -10,6 +10,8 @@ trap 'rm -rf "$work"' EXIT
 
 SHA_OK=1111111111111111111111111111111111111111
 SHA_OLD=2222222222222222222222222222222222222222
+PR_HEAD=3333333333333333333333333333333333333333
+PARENT=4444444444444444444444444444444444444444
 CHECKS=$'contract (ubuntu-latest)\ncontract (macos-latest)'
 
 cat >"$work/gh" <<'FAKE_GH'
@@ -21,6 +23,11 @@ case "$2" in
   */commits/main) f=head.json ;;
   */pulls) f=pulls.json ;;
   */check-runs*) f=checks.json ;;
+  */compare/*) f=compare.json; echo "$2" >>"$FAKE/calls" ;;
+  */actions/runs\?*) f=runs.json; echo "$2" >>"$FAKE/calls" ;;
+  */rules/branches/main) f=rules.json ;;
+  */commits/3333333333333333333333333333333333333333) f=headcommit.json ;;
+  */commits/*) f=commit.json ;;
   */git/matching-refs/tags/v) f=tags.json ;;
   */releases/tags/*) f=release.json ;;
   *) echo "fake gh: unexpected $2" >&2; exit 2 ;;
@@ -30,9 +37,11 @@ cat "$FAKE/$f"
 FAKE_GH
 chmod +x "$work/gh"
 
-check() { # name status conclusion [app]
-  printf '{"name":"%s","status":"%s","conclusion":%s,"app":{"id":%s}}' "$1" "$2" "$3" "${4:-15368}"
+check() { # name status conclusion [app] [suite]
+  printf '{"name":"%s","status":"%s","conclusion":%s,"app":{"id":%s},"check_suite":{"id":%s}}' \
+    "$1" "$2" "$3" "${4:-15368}" "${5:-77}"
 }
+rule() { printf '{"context":"%s","integration_id":15368}' "$1"; }
 
 reset() {
   rm -rf "$work/fake" "$work/notes"
@@ -41,8 +50,20 @@ reset() {
   printf 'inputs:\n  version:\n    description: CLI\n    required: false\n    default: 0.5.0\n  api-url:\n    default: ""\n' \
     >"$work/action.yml"
   echo "{\"sha\":\"$SHA_OK\"}" >"$work/fake/head.json"
-  echo "[{\"number\":4,\"merged_at\":\"2026-12-26T00:00:00Z\",\"base\":{\"ref\":\"main\"},\"merge_commit_sha\":\"$SHA_OK\"}]" \
+  echo "[{\"number\":4,\"merged_at\":\"2026-12-26T00:00:00Z\",\"base\":{\"ref\":\"main\"},\"merge_commit_sha\":\"$SHA_OK\",\"head\":{\"sha\":\"$PR_HEAD\"}}]" \
     >"$work/fake/pulls.json"
+  echo "{\"sha\":\"$SHA_OK\",\"commit\":{\"tree\":{\"sha\":\"tree-a\"}},\"parents\":[{\"sha\":\"$PARENT\"},{\"sha\":\"$PR_HEAD\"}]}" \
+    >"$work/fake/commit.json"
+  echo '{"commit":{"tree":{"sha":"tree-a"}}}' >"$work/fake/headcommit.json"
+  echo '{"status":"ahead","behind_by":0}' >"$work/fake/compare.json"
+  # An older failed run of the same workflow on the head: only the newest counts.
+  echo "{\"workflow_runs\":[{\"id\":5,\"path\":\".github/workflows/test.yml\",\"event\":\"pull_request\",\"head_sha\":\"$PR_HEAD\",\"status\":\"completed\",\"conclusion\":\"failure\",\"check_suite_id\":66},{\"id\":9,\"path\":\".github/workflows/test.yml\",\"event\":\"pull_request\",\"head_sha\":\"$PR_HEAD\",\"status\":\"completed\",\"conclusion\":\"success\",\"check_suite_id\":77}]}" \
+    >"$work/fake/runs.json"
+  {
+    printf '[{"type":"pull_request"},{"type":"required_status_checks","parameters":{"required_status_checks":['
+    rule 'contract (ubuntu-latest)'; printf ','; rule 'contract (macos-latest)'
+    printf ']}}]'
+  } >"$work/fake/rules.json"
   {
     printf '{"check_runs":['
     check 'contract (ubuntu-latest)' completed '"success"'; printf ','
@@ -61,6 +82,8 @@ run_guard() {
     VERSION="${VERSION:-1.1.0}" SHA="${SHA:-$SHA_OK}" GITHUB_REPOSITORY=vulnfox-ai/action \
     GITHUB_EVENT_NAME="${EVENT:-workflow_dispatch}" GITHUB_REF="${REF:-refs/heads/main}" \
     GITHUB_SHA="${RUN_SHA:-$SHA_OK}" GITHUB_ACTOR_ID="${ACTOR:-4028336}" OWNER_ACTOR_ID=4028336 \
+    GITHUB_ACTOR=owner GITHUB_TRIGGERING_ACTOR="${TRIGGER:-owner}" \
+    CI_WORKFLOW=.github/workflows/test.yml \
     REQUIRED_CHECKS="${REQ:-$CHECKS}" REQUIRED_MAJOR=1 GITHUB_OUTPUT="$work/output" \
     bash "$guard"
 }
@@ -92,6 +115,7 @@ EVENT=pull_request expect_fail "pull request" "only workflow_dispatch"
 REF=refs/heads/dev expect_fail "other branch" "dispatch it from main"
 REF=refs/tags/v1 expect_fail "tag ref" "dispatch it from main"
 ACTOR=1 expect_fail "not the owner" "only the owner"
+TRIGGER=someone expect_fail "re-run by someone else" "only the owner can run or re-run"
 RUN_SHA=$SHA_OLD expect_fail "run on another commit" "main moved"
 echo "{\"sha\":\"$SHA_OLD\"}" >"$work/fake/head.json"; expect_fail "not the head of main" "is not the head of main"
 reset; echo '[]' >"$work/fake/pulls.json"; expect_fail "direct push" "merge commit of a pull request"
@@ -100,8 +124,23 @@ reset; sed -i.bak 's/"ref":"main"/"ref":"dev"/' "$work/fake/pulls.json"; expect_
 reset; sed -i.bak "s/\"merge_commit_sha\":\"$SHA_OK\"/\"merge_commit_sha\":\"$SHA_OLD\"/" "$work/fake/pulls.json"; expect_fail "PR merged elsewhere" "merge commit of a pull request"
 reset; sed -i.bak 's/macos-latest)","status":"completed","conclusion":"success"/macos-latest)","status":"completed","conclusion":"failure"/' "$work/fake/checks.json"; expect_fail "failed check" "did not pass"
 reset; sed -i.bak 's/macos-latest)","status":"completed","conclusion":"success"/macos-latest)","status":"in_progress","conclusion":null/' "$work/fake/checks.json"; expect_fail "running check" "did not pass"
-reset; REQ=$'contract (ubuntu-latest)\ncontract (windows-latest)' expect_fail "missing check" "did not run"
-reset; sed -i.bak 's/"app":{"id":15368}}]/"app":{"id":99}}]/' "$work/fake/checks.json"; expect_fail "check from another app" "did not run"
+reset; sed -i.bak 's/"name":"contract (macos-latest)"/"name":"other"/' "$work/fake/checks.json"; expect_fail "missing check" "check 'contract (macos-latest)' did not run"
+reset; sed -i.bak 's/"app":{"id":15368},"check_suite":{"id":77}}]/"app":{"id":99},"check_suite":{"id":77}}]/' "$work/fake/checks.json"; expect_fail "check from another app" "did not run"
+reset; sed -i.bak 's/"app":{"id":15368},"check_suite":{"id":77}}]/"app":{"id":15368},"check_suite":{"id":66}}]/' "$work/fake/checks.json"; expect_fail "same name, other workflow run" "did not run in .github/workflows/test.yml"
+reset; run_guard >/dev/null; grep -Fq "actions/runs?head_sha=$PR_HEAD&event=pull_request" "$work/fake/calls" || { echo "FAIL: runs not asked for the PR head"; exit 1; }
+grep -Fq "compare/$PARENT...$PR_HEAD" "$work/fake/calls" || { echo "FAIL: compare not parent...head"; exit 1; }; runs=$((runs + 1)); echo "ok   asks for the PR head"
+reset; echo '{"commit":{"tree":{"sha":"tree-b"}}}' >"$work/fake/headcommit.json"; expect_fail "main differs from the tested head" "does not have the same files as the tested head of PR #4"
+reset; echo '{"status":"diverged","behind_by":3}' >"$work/fake/compare.json"; expect_fail "head not up to date with main" "was not up to date with main"
+reset; sed -i.bak 's/"parents":\[[^]]*\]/"parents":[]/' "$work/fake/commit.json"; expect_fail "root commit" "has no parent"
+reset; sed -i.bak 's/,"head":{"sha":"[0-9]*"}//' "$work/fake/pulls.json"; expect_fail "PR without head" "has no head SHA"
+reset; sed -i.bak 's/\(.*\)}\]/\1},{"number":5,"merged_at":"x","base":{"ref":"main"},"merge_commit_sha":"'"$SHA_OK"'","head":{"sha":"'"$PR_HEAD"'"}}]/' "$work/fake/pulls.json"; expect_fail "two PRs claim the commit" "merge commit of a pull request"
+reset; echo '{"workflow_runs":[]}' >"$work/fake/runs.json"; expect_fail "CI never ran on the head" "did not run on the head of PR #4"
+reset; sed -i.bak 's/"id":9,"path":".github\/workflows\/test.yml"/"id":9,"path":".github\/workflows\/other.yml"/' "$work/fake/runs.json"; expect_fail "green run from another file" "did not pass on the head"
+reset; sed -i.bak 's/"id":9,\(.*\)"event":"pull_request"/"id":9,\1"event":"workflow_dispatch"/' "$work/fake/runs.json"; expect_fail "green run was a dispatch" "did not pass on the head"
+reset; sed -i.bak 's/"id":5,/"id":15,/' "$work/fake/runs.json"; expect_fail "newest run failed" "did not pass on the head"
+reset; sed -i.bak 's/"conclusion":"success","check_suite_id":77/"conclusion":null,"status":"in_progress","check_suite_id":77/' "$work/fake/runs.json"; expect_fail "run in progress" "did not pass on the head"
+reset; REQ='contract (ubuntu-latest)' expect_fail "list behind the ruleset" "main requires 'contract (macos-latest)'"
+reset; echo '[]' >"$work/fake/rules.json"; expect_fail "rules empty" "main has no required checks"
 reset; echo '[{"ref":"refs/tags/v1"},{"ref":"refs/tags/v1.0.0"},{"ref":"refs/tags/v1.1.0"}]' >"$work/fake/tags.json"; expect_fail "tag exists" "already exists"
 reset; echo '{"id":1}' >"$work/fake/release.json"; expect_fail "release exists" "a release for v1.1.0 already exists"
 reset; echo '[{"ref":"refs/tags/v1"},{"ref":"refs/tags/v1.2.0"}]' >"$work/fake/tags.json"; expect_fail "lower version" "not higher than the latest"

@@ -41,5 +41,5 @@ v1="$(peeled v1)"
 if [[ "$v1" == "$sha" ]]; then
   echo "ok   v1 -> $sha"
 else
-  echo "WARN v1 -> $v1 (not moved to $tag yet)"
+  echo "info v1 -> $v1 (v1 stays frozen; to get $tag, pin @$tag or its SHA)"
 fi
