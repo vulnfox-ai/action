@@ -1,0 +1,149 @@
+# Manual, reviewed release of the action (docs/RELEASING.md). There is no tag trigger.
+# - Only the owner, by hand, from main, on a PR merge commit whose files CI tested on the PR head
+#   (scripts/release_guard.sh), only 1.y.z versions, checked again after the approval.
+# - publish=false (default) is a dry run: checks, contract tests and the source archive of the
+#   commit, kept as a run artifact for 3 days. No tag, no release, no attestation.
+# - publish=true also signs provenance of the archive and creates a DRAFT release vX.Y.Z on
+#   the commit. The owner publishes it by hand (immutable tag); v1 stays frozen.
+name: release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version 1.Y.Z (without v)
+        type: string
+        required: true
+      sha:
+        description: Full SHA of the head of main that CI tested
+        type: string
+        required: true
+      publish:
+        description: Create the draft release (false = dry run)
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  OWNER_ACTOR_ID: "4028336"
+  REQUIRED_MAJOR: "1"
+  # CI runs only on pull_request ("PR events only"): the guard checks this workflow's run on the
+  # PR head and that the merge commit has the same files (scripts/release_guard.sh).
+  CI_WORKFLOW: .github/workflows/test.yml
+  REQUIRED_CHECKS: |-
+    contract (ubuntu-latest)
+    contract (macos-latest)
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      checks: read
+      pull-requests: read
+      actions: read
+    outputs:
+      tag: ${{ steps.guard.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Release guard
+        id: guard
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          SHA: ${{ inputs.sha }}
+          GITHUB_ACTOR_ID: ${{ github.actor_id }}
+        run: bash scripts/release_guard.sh
+
+  package:
+    needs: verify
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    env:
+      TAG: ${{ needs.verify.outputs.tag }}
+      SHA: ${{ inputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+      - name: Contract tests (simulated CLI, no network)
+        run: bash tests/contract.sh
+      - name: Source archive of the commit
+        run: |
+          mkdir dist
+          git archive --format=tar.gz --prefix="action-$TAG/" -o "dist/action-$TAG.tar.gz" "$SHA"
+          (cd dist && sha256sum "action-$TAG.tar.gz" >checksums.txt && sha256sum -c checksums.txt)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-${{ needs.verify.outputs.tag }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 3
+
+  draft:
+    needs: [verify, package]
+    if: inputs.publish
+    runs-on: ubuntu-24.04
+    # Give this environment the owner as required reviewer (docs/RELEASING.md).
+    environment: release
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+      checks: read
+      pull-requests: read
+      actions: read
+    env:
+      TAG: ${{ needs.verify.outputs.tag }}
+      SHA: ${{ inputs.sha }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+      # The approval may come hours later: main, the PR checks, the tag, the CLI release and the
+      # releases are checked again now, before anything is written.
+      - name: Release guard again, after the approval
+        env:
+          VERSION: ${{ inputs.version }}
+          GITHUB_ACTOR_ID: ${{ github.actor_id }}
+        run: |
+          out="$(bash scripts/release_guard.sh)"
+          test "$out" = "tag=$TAG"
+          # Drafts are only listed with write access, so this job also looks for an old draft.
+          n="$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq "[.[] | select(.tag_name == \"$TAG\")] | length")"
+          test "$n" = 0 || { echo "::error::a release or draft for $TAG already exists"; exit 1; }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-${{ needs.verify.outputs.tag }}
+          path: dist
+      - name: Check the archive again
+        run: (cd dist && sha256sum -c checksums.txt)
+      - name: Provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/action-*.tar.gz
+      - name: Draft release (the owner publishes it)
+        run: |
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --target "$SHA" \
+            --title "$TAG" --notes-file "docs/releases/$TAG.md" \
+            "dist/action-$TAG.tar.gz" dist/checksums.txt
+          target="$(gh api "repos/$GITHUB_REPOSITORY/releases" \
+            --jq ".[] | select(.tag_name == \"$TAG\" and .draft) | .target_commitish")"
+          test "$target" = "$SHA"
+          {
+            echo "Draft release $TAG on $SHA. Review it and publish it by hand."
+            echo "After publishing: bash scripts/release_verify.sh $TAG $SHA"
+          } >>"$GITHUB_STEP_SUMMARY"
