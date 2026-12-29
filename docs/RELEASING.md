@@ -183,8 +183,16 @@ owner" policy. "Freeze tags" was never changed.
 - `@v1` users do not get new versions (the tag stays frozen); they must pin `@v1.Y.Z`.
 - The evidence is the PR's CI on the PR head: merge and squash pass, a rebase merge of several
   commits is refused. What CI runs comes from the PR itself, so review changes to `test.yml`.
-- `main` today (`e1a61d8`) has CLI `version` default `0.5.0`; the guard also requires that CLI
-  release to exist with `checksums.txt`.
+- The CLI `version` default is `0.5.0` (unchanged since `v1`, `e1a61d8`); the guard also requires
+  that CLI release to exist with `checksums.txt` (checked read-only: published, with
+  `checksums.txt`).
+- **Stacked PRs do not give a releasable commit.** Only the merge of a PR with base `main`, up to
+  date with `main`, passes. Example: `9482159` (head of `main` after #4 and #5) is the merge of
+  #5, whose base was `sec/manual-release`, and #5's head lacks the merge of #4 (`behind_by` 1), so
+  the guard refuses it. Checked read-only: everything else passed on it (same tree, `test.yml` and
+  both `contract` checks green, ruleset list complete, `v1.0.0` free). Before merging the upper PR
+  of a stack, change its base to `main` and update the branch; or release from a later PR such as
+  the notes PR (Steps, 1).
 - The CLI binary the action installs is checked against `checksums.txt` of the same CLI release.
   CLI releases from the CLI's new flow also carry provenance; older ones (`v0.5.0` and before) do
   not.
