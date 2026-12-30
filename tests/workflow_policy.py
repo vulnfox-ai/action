@@ -142,10 +142,9 @@ for path in workflows:
 # test.yml: the required checks "contract (ubuntu-latest)" and "contract (macos-latest)".
 t = read(".github/workflows/test.yml").splitlines()
 ev = children(block(t, "on", 0), 2)
-if sorted(ev) != ["pull_request", "push"]:
-    err(f"test.yml: want only push and pull_request, got {ev}")
-if not any(re.match(r"^\s*branches:\s*\[main\]\s*$", s) for s in block(block(t, "on", 0), "push", 2)):
-    err("test.yml: push must be limited to main")
+# Only pull_request: the "PR events only" Actions policy blocks push (startup_failure after merges).
+if sorted(ev) != ["pull_request"]:
+    err(f"test.yml: want only pull_request, got {ev}")
 if [s.strip() for s in block(t, "permissions", 0)] != ["permissions:", "contents: read"]:
     err("test.yml: want permissions contents: read")
 tj = block(block(t, "jobs", 0), "contract", 2)
